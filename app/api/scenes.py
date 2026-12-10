@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -60,3 +60,17 @@ async def run_scene(
     event_bus: EventBus = Depends(get_event_bus),
 ) -> SceneExecuteResponse:
     return await execute_scene(session, registry, event_bus, scene_id=scene_id)
+
+
+@router.delete("/{scene_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_scene(
+    scene_id: str,
+    _: User = Depends(get_current_user),
+    session: AsyncSession = Depends(get_db_session),
+) -> Response:
+    scene = await session.get(Scene, scene_id)
+    if not scene:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scene not found.")
+    await session.delete(scene)
+    await session.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

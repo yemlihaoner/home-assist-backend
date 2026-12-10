@@ -6,6 +6,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.adapters.phone_relay_adapter import PhoneRelayHub
 from app.adapters.registry import AdapterRegistry
 from app.config import Settings
 from app.events import EventBus
@@ -25,6 +26,10 @@ def get_event_bus(request: Request) -> EventBus:
 
 def get_adapter_registry(request: Request) -> AdapterRegistry:
     return request.app.state.adapter_registry
+
+
+def get_phone_relay_hub(request: Request) -> PhoneRelayHub:
+    return request.app.state.phone_relay_hub
 
 
 async def get_db_session(request: Request) -> AsyncGenerator[AsyncSession, None]:

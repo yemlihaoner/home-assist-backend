@@ -83,13 +83,12 @@ async def register_user(
     return await issue_auth_tokens(session, user, settings)
 
 
-async def authenticate_user(
+async def authenticate_user_model(
     session: AsyncSession,
     *,
     email: str,
     password: str,
-    settings: Settings,
-) -> AuthTokenResponse:
+) -> User:
     normalized_email = email.strip().lower()
     user = await session.scalar(select(User).where(User.email == normalized_email))
     if not user or not user.is_active or not verify_password(password, user.hashed_password):
@@ -97,6 +96,17 @@ async def authenticate_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password.",
         )
+    return user
+
+
+async def authenticate_user(
+    session: AsyncSession,
+    *,
+    email: str,
+    password: str,
+    settings: Settings,
+) -> AuthTokenResponse:
+    user = await authenticate_user_model(session, email=email, password=password)
     return await issue_auth_tokens(session, user, settings)
 
 
@@ -130,10 +140,15 @@ async def create_oauth_code(
     scope: str,
     settings: Settings,
 ) -> str:
-    if client_id != settings.alexa_client_id:
+    if not secrets.compare_digest(client_id, settings.alexa_client_id):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Unknown OAuth client_id.",
+        )
+    if not settings.is_allowed_oauth_redirect_uri(redirect_uri):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Untrusted OAuth redirect_uri.",
         )
     code = secrets.token_urlsafe(32)
     record = OAuthAuthorizationCode(
@@ -160,7 +175,9 @@ async def exchange_oauth_token(
     redirect_uri: str | None = None,
     refresh_token: str | None = None,
 ) -> OAuthTokenResponse:
-    if client_id != settings.alexa_client_id or client_secret != settings.alexa_client_secret:
+    if not secrets.compare_digest(
+        client_id, settings.alexa_client_id
+    ) or not secrets.compare_digest(client_secret, settings.alexa_client_secret):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid OAuth client credentials.",

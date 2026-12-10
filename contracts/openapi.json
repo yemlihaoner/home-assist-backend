@@ -457,21 +457,105 @@
       }
     },
     "/api/v1/oauth/authorize": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Oauth Authorize Page",
+        "operationId": "oauth_authorize_page_api_v1_oauth_authorize_get",
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Client Id"
+            }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Redirect Uri"
+            }
+          },
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "code",
+              "title": "Response Type"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "smart_home",
+              "title": "Scope"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "default": "",
+              "title": "State"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "auth"
         ],
         "summary": "Oauth Authorize",
         "operationId": "oauth_authorize_api_v1_oauth_authorize_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/OAuthAuthorizeRequest"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -494,12 +578,46 @@
               }
             }
           }
+        }
+      }
+    },
+    "/api/v1/oauth/authorize/submit": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Oauth Authorize Submit",
+        "operationId": "oauth_authorize_submit_api_v1_oauth_authorize_submit_post",
+        "requestBody": {
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_oauth_authorize_submit_api_v1_oauth_authorize_submit_post"
+              }
+            }
+          },
+          "required": true
         },
-        "security": [
-          {
-            "HTTPBearer": []
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
           }
-        ]
+        }
       }
     },
     "/api/v1/oauth/token": {
@@ -509,15 +627,33 @@
         ],
         "summary": "Oauth Token",
         "operationId": "oauth_token_api_v1_oauth_token_post",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
+          "required": true,
           "content": {
             "application/x-www-form-urlencoded": {
               "schema": {
                 "$ref": "#/components/schemas/Body_oauth_token_api_v1_oauth_token_post"
               }
             }
-          },
-          "required": true
+          }
         },
         "responses": {
           "200": {
@@ -976,6 +1112,46 @@
         }
       }
     },
+    "/api/v1/scenes/{scene_id}": {
+      "delete": {
+        "tags": [
+          "scenes"
+        ],
+        "summary": "Delete Scene",
+        "operationId": "delete_scene_api_v1_scenes__scene_id__delete",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "scene_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Scene Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/alexa/directives": {
       "post": {
         "tags": [
@@ -1025,10 +1201,94 @@
           }
         ]
       }
+    },
+    "/api/v1/alexa/status": {
+      "get": {
+        "tags": [
+          "alexa"
+        ],
+        "summary": "Alexa Status",
+        "operationId": "alexa_status_api_v1_alexa_status_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlexaStatusResponse"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
     }
   },
   "components": {
     "schemas": {
+      "AlexaStatusResponse": {
+        "properties": {
+          "relay_connected": {
+            "type": "boolean",
+            "title": "Relay Connected"
+          },
+          "relay_connections": {
+            "type": "integer",
+            "title": "Relay Connections"
+          },
+          "relay_device_count": {
+            "type": "integer",
+            "title": "Relay Device Count"
+          },
+          "discoverable_devices": {
+            "type": "integer",
+            "title": "Discoverable Devices"
+          },
+          "discoverable_scenes": {
+            "type": "integer",
+            "title": "Discoverable Scenes"
+          },
+          "accept_grant_linked": {
+            "type": "boolean",
+            "title": "Accept Grant Linked"
+          },
+          "alexa_client_id": {
+            "type": "string",
+            "title": "Alexa Client Id"
+          },
+          "oauth_authorize_path": {
+            "type": "string",
+            "title": "Oauth Authorize Path",
+            "default": "/api/v1/oauth/authorize"
+          },
+          "oauth_token_path": {
+            "type": "string",
+            "title": "Oauth Token Path",
+            "default": "/api/v1/oauth/token"
+          },
+          "directives_path": {
+            "type": "string",
+            "title": "Directives Path",
+            "default": "/api/v1/alexa/directives"
+          }
+        },
+        "type": "object",
+        "required": [
+          "relay_connected",
+          "relay_connections",
+          "relay_device_count",
+          "discoverable_devices",
+          "discoverable_scenes",
+          "accept_grant_linked",
+          "alexa_client_id"
+        ],
+        "title": "AlexaStatusResponse"
+      },
       "AuthTokenResponse": {
         "properties": {
           "access_token": {
@@ -1061,6 +1321,44 @@
         ],
         "title": "AuthTokenResponse"
       },
+      "Body_oauth_authorize_submit_api_v1_oauth_authorize_submit_post": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "password": {
+            "type": "string",
+            "title": "Password"
+          },
+          "client_id": {
+            "type": "string",
+            "title": "Client Id"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "title": "Redirect Uri"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "default": "smart_home"
+          },
+          "state": {
+            "type": "string",
+            "title": "State",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "password",
+          "client_id",
+          "redirect_uri"
+        ],
+        "title": "Body_oauth_authorize_submit_api_v1_oauth_authorize_submit_post"
+      },
       "Body_oauth_token_api_v1_oauth_token_post": {
         "properties": {
           "grant_type": {
@@ -1068,11 +1366,25 @@
             "title": "Grant Type"
           },
           "client_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Client Id"
           },
           "client_secret": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Client Secret"
           },
           "code": {
@@ -1111,9 +1423,7 @@
         },
         "type": "object",
         "required": [
-          "grant_type",
-          "client_id",
-          "client_secret"
+          "grant_type"
         ],
         "title": "Body_oauth_token_api_v1_oauth_token_post"
       },

@@ -1,11 +1,134 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
+import asyncio
+import contextlib
+import uuid
+from datetime import UTC, datetime
+from typing import Any
 
-from app.models import User
+from fastapi import APIRouter, Query, WebSocket, WebSocketDisconnect, status
+from sqlalchemy import select
+
+from app.adapters.base import DiscoveredDevice
+from app.adapters.phone_relay_adapter import RELAY_PROVIDERS, PhoneRelayHub
+from app.models import Device, User
+from app.schemas import DeviceResponse
 from app.security import decode_token
+from app.services.device_service import upsert_discovered_device
 
 router = APIRouter(tags=["realtime"])
+
+
+async def _handle_relay_register(
+    *,
+    conn_id: str,
+    raw_devices: Any,
+    session_factory: Any,
+    event_bus: Any,
+    relay_hub: PhoneRelayHub,
+    send_locked: Any,
+) -> None:
+    if not isinstance(raw_devices, list):
+        return
+
+    registered_keys: list[tuple[str, str]] = []
+    synced_mappings: list[dict[str, str]] = []
+
+    async with session_factory() as session:
+        for item in raw_devices:
+            if not isinstance(item, dict):
+                continue
+            provider = str(item.get("provider") or "").strip()
+            external_id = str(item.get("external_id") or "").strip()
+            name = str(item.get("name") or "").strip()
+            device_type = str(item.get("device_type") or "").strip()
+            if provider not in RELAY_PROVIDERS or not external_id or not name or not device_type:
+                continue
+
+            capabilities = [str(c) for c in (item.get("capabilities") or [])]
+            state_dict = dict(item.get("state") or {})
+            metadata = dict(item.get("metadata") or item.get("metadata_json") or {})
+            room_name = item.get("room_name")
+            if not room_name:
+                room_name = "Living Room" if device_type == "tv" else "Home"
+
+            discovered = DiscoveredDevice(
+                provider=provider,
+                external_id=external_id,
+                name=name,
+                device_type=device_type,
+                room_name=str(room_name),
+                online=bool(item.get("online", True)),
+                capabilities=capabilities,
+                state=state_dict,
+                metadata=metadata,
+            )
+            device = await upsert_discovered_device(
+                session,
+                event_bus,
+                discovered,
+                publish_events=False,
+            )
+            if state_dict:
+                device.state = state_dict
+            device.online = bool(item.get("online", True))
+            device.updated_at = datetime.now(UTC)
+
+            registered_keys.append((provider, external_id))
+            synced_mappings.append(
+                {
+                    "provider": provider,
+                    "external_id": external_id,
+                    "hub_device_id": device.id,
+                }
+            )
+        await session.commit()
+
+    relay_hub.update_connection_devices(conn_id, registered_keys)
+    await send_locked(
+        {
+            "event": "relay.ack",
+            "timestamp": datetime.now(UTC).isoformat(),
+            "payload": {
+                "registered": len(registered_keys),
+                "mappings": synced_mappings,
+            },
+        }
+    )
+
+
+async def _handle_relay_state_update(
+    *,
+    message: dict[str, Any],
+    session_factory: Any,
+    event_bus: Any,
+) -> None:
+    provider = str(message.get("provider") or "").strip()
+    external_id = str(message.get("external_id") or "").strip()
+    state_dict = message.get("state")
+    if provider not in RELAY_PROVIDERS or not external_id or not isinstance(state_dict, dict):
+        return
+
+    async with session_factory() as session:
+        stmt = select(Device).where(
+            Device.provider == provider,
+            Device.external_id == external_id,
+        )
+        device = await session.scalar(stmt)
+        if not device:
+            return
+        device.state = dict(state_dict)
+        if "online" in message:
+            device.online = bool(message["online"])
+        device.updated_at = datetime.now(UTC)
+        await session.commit()
+        await session.refresh(device)
+        serialized = DeviceResponse.model_validate(device).model_dump(mode="json")
+
+    await event_bus.publish(
+        "device.state_changed",
+        {"source": "phone_relay", "device": serialized},
+    )
 
 
 @router.websocket("/ws/v1/events")
@@ -16,6 +139,7 @@ async def events_websocket(
     settings = websocket.app.state.settings
     session_factory = websocket.app.state.session_factory
     event_bus = websocket.app.state.event_bus
+    relay_hub: PhoneRelayHub = websocket.app.state.phone_relay_hub
 
     # Accept token either via query param (?token=...) or Authorization header
     raw_token = token
@@ -42,12 +166,78 @@ async def events_websocket(
             return
 
     await websocket.accept()
+    conn_id = str(uuid.uuid4())
+    send_lock = asyncio.Lock()
+
+    async def send_locked(data: dict[str, Any]) -> None:
+        async with send_lock:
+            await websocket.send_json(data)
+
     queue = event_bus.subscribe()
-    try:
+    relay_hub.register_connection(conn_id, send_locked)
+
+    async def writer_loop() -> None:
         while True:
             event_payload = await queue.get()
-            await websocket.send_json(event_payload)
+            await send_locked(event_payload)
+
+    async def reader_loop() -> None:
+        while True:
+            incoming = await websocket.receive_json()
+            if not isinstance(incoming, dict):
+                continue
+            msg_type = str(incoming.get("type") or "").strip()
+            if msg_type == "relay.register_devices":
+                await _handle_relay_register(
+                    conn_id=conn_id,
+                    raw_devices=incoming.get("devices"),
+                    session_factory=session_factory,
+                    event_bus=event_bus,
+                    relay_hub=relay_hub,
+                    send_locked=send_locked,
+                )
+            elif msg_type == "relay.state_update":
+                await _handle_relay_state_update(
+                    message=incoming,
+                    session_factory=session_factory,
+                    event_bus=event_bus,
+                )
+            elif msg_type == "relay.command_result":
+                request_id = str(incoming.get("request_id") or "").strip()
+                if request_id:
+                    relay_hub.resolve_command_result(
+                        request_id,
+                        ok=bool(incoming.get("ok", False)),
+                        state=incoming.get("state")
+                        if isinstance(incoming.get("state"), dict)
+                        else None,
+                        error=str(incoming["error"]) if incoming.get("error") else None,
+                    )
+            elif msg_type == "ping":
+                await send_locked(
+                    {
+                        "event": "pong",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "payload": {},
+                    }
+                )
+
+    writer_task = asyncio.create_task(writer_loop())
+    reader_task = asyncio.create_task(reader_loop())
+    try:
+        done, pending = await asyncio.wait(
+            {writer_task, reader_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        for task in pending:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        for task in done:
+            with contextlib.suppress(WebSocketDisconnect, asyncio.CancelledError):
+                task.result()
     except WebSocketDisconnect:
         pass
     finally:
+        relay_hub.unregister_connection(conn_id)
         event_bus.unsubscribe(queue)

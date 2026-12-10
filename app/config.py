@@ -4,6 +4,7 @@ import base64
 import hashlib
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -34,6 +35,12 @@ class Settings(BaseSettings):
     seed_mock_devices: bool = True
     alexa_client_id: str = "home-assist-alexa"
     alexa_client_secret: str = "dev-alexa-client-secret"
+    alexa_allowed_redirect_hosts: list[str] = [
+        "pitangui.amazon.com",
+        "layla.amazon.com",
+        "alexa.amazon.co.jp",
+    ]
+    phone_relay_timeout_seconds: float = 8.0
     cors_origins: list[str] = ["*"]
 
     # WebAuthn / Passkey (Phase 2)
@@ -129,6 +136,26 @@ class Settings(BaseSettings):
                 )
 
         return errors, warnings
+
+    def is_allowed_oauth_redirect_uri(self, redirect_uri: str) -> bool:
+        """Validate OAuth redirect_uri against trusted Alexa hosts to prevent open redirects."""
+        try:
+            parsed = urlparse(redirect_uri.strip())
+        except Exception:
+            return False
+        host = (parsed.hostname or "").lower()
+        if not host:
+            return False
+        allowed_hosts = {h.strip().lower() for h in self.alexa_allowed_redirect_hosts if h.strip()}
+        if parsed.scheme == "https" and host in allowed_hosts:
+            return True
+        if (
+            self.environment == "development"
+            and parsed.scheme in ("http", "https")
+            and host in ("localhost", "127.0.0.1")
+        ):
+            return True
+        return False
 
 
 @lru_cache

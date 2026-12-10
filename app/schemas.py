@@ -203,6 +203,19 @@ class HealthResponse(BaseModel):
     adapters: list[str]
 
 
+class AlexaStatusResponse(BaseModel):
+    relay_connected: bool
+    relay_connections: int
+    relay_device_count: int
+    discoverable_devices: int
+    discoverable_scenes: int
+    accept_grant_linked: bool
+    alexa_client_id: str
+    oauth_authorize_path: str = "/api/v1/oauth/authorize"
+    oauth_token_path: str = "/api/v1/oauth/token"
+    directives_path: str = "/api/v1/alexa/directives"
+
+
 class HubEvent(BaseModel):
     event: str
     timestamp: datetime

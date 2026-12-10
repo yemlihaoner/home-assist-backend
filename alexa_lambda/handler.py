@@ -2,7 +2,7 @@
 
 Environment variables required in AWS Lambda:
 - HOME_ASSIST_BASE_URL: Public HTTPS URL of your Home Assist Hub (e.g. https://hub.yourdomain.com)
-- HOME_ASSIST_TIMEOUT_SECONDS: Optional HTTP timeout (default: 4.0)
+- HOME_ASSIST_TIMEOUT_SECONDS: Optional HTTP timeout (default: 7.5)
 """
 
 from __future__ import annotations
@@ -20,8 +20,9 @@ def _extract_bearer_token(event: dict[str, Any]) -> str | None:
     endpoint = directive.get("endpoint") or {}
     payload = directive.get("payload") or {}
 
-    # Standard Alexa directives place OAuth token under endpoint.scope.token
-    scope = endpoint.get("scope") or payload.get("scope") or {}
+    # Standard Alexa directives place OAuth token under endpoint.scope.token,
+    # Discovery uses payload.scope.token, and AcceptGrant uses payload.grantee.token.
+    scope = endpoint.get("scope") or payload.get("scope") or payload.get("grantee") or {}
     token = scope.get("token")
     return str(token) if token else None
 
@@ -70,7 +71,7 @@ def lambda_handler(event: dict[str, Any], context: Any = None) -> dict[str, Any]
             "Missing OAuth bearer token in Alexa directive.",
         )
 
-    timeout = float(os.environ.get("HOME_ASSIST_TIMEOUT_SECONDS", "4.0"))
+    timeout = float(os.environ.get("HOME_ASSIST_TIMEOUT_SECONDS", "7.5"))
     target_url = f"{base_url}/api/v1/alexa/directives"
     body = json.dumps(event).encode("utf-8")
 

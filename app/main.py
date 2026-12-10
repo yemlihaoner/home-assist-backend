@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.adapters.hue_ble_adapter import HueBleAdapter
 from app.adapters.mock_adapter import MockSmartHomeAdapter
+from app.adapters.phone_relay_adapter import PhoneRelayAdapter, PhoneRelayHub
 from app.adapters.registry import AdapterRegistry
 from app.adapters.samsung_tv_adapter import SamsungTvAdapter, SamsungTvConfigRecord
 from app.api import alexa, auth, devices, rooms, scenes, ws
@@ -28,7 +29,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app_settings = settings or get_settings()
     engine, session_factory = create_engine_and_sessionmaker(app_settings.database_url)
     event_bus = EventBus()
+    phone_relay_hub = PhoneRelayHub(
+        command_timeout_seconds=app_settings.phone_relay_timeout_seconds
+    )
     registry = AdapterRegistry()
+    registry.register(PhoneRelayAdapter("phone_ble", phone_relay_hub))
+    registry.register(PhoneRelayAdapter("phone_samsung_tv", phone_relay_hub))
 
     if app_settings.seed_mock_devices:
         registry.register(MockSmartHomeAdapter())
@@ -135,6 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.state.engine = engine
     application.state.session_factory = session_factory
     application.state.event_bus = event_bus
+    application.state.phone_relay_hub = phone_relay_hub
     application.state.adapter_registry = registry
 
     application.add_middleware(
