@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# 1. Prevent accidental commits of local secrets or database files
+FORBIDDEN="$(git diff --cached --name-only | grep -E '(^\.env($|\.)|\.(db|sqlite|sqlite3|pem|key)$)' | grep -vE '^\.env\.example$' || true)"
+if [[ -n "$FORBIDDEN" ]]; then
+  echo "ERROR: Refusing to commit local secret or database file(s):" >&2
+  echo "$FORBIDDEN" >&2
+  exit 1
+fi
+
+# 2. Lint and verify formatting on staged Python files
+STAGED_PY="$(git diff --cached --name-only --diff-filter=ACMR | grep '\.py$' || true)"
+if [[ -z "$STAGED_PY" ]]; then
+  exit 0
+fi
+
+RUFF_BIN="${REPO_ROOT}/.venv/bin/ruff"
+if [[ ! -x "$RUFF_BIN" ]]; then
+  RUFF_BIN="$(command -v ruff || true)"
+fi
+
+if [[ -z "$RUFF_BIN" ]]; then
+  echo "ERROR: ruff not found. Install dev dependencies: pip install -e '.[dev]'" >&2
+  exit 1
+fi
+
+echo "[pre-commit] Running ruff check & format check on staged Python files..."
+# shellcheck disable=SC2086
+"$RUFF_BIN" check $STAGED_PY
+# shellcheck disable=SC2086
+"$RUFF_BIN" format --check $STAGED_PY

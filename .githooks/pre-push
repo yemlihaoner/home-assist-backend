@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+RUFF_BIN="${REPO_ROOT}/.venv/bin/ruff"
+PYTEST_BIN="${REPO_ROOT}/.venv/bin/pytest"
+
+if [[ ! -x "$RUFF_BIN" ]]; then
+  RUFF_BIN="$(command -v ruff || true)"
+fi
+if [[ ! -x "$PYTEST_BIN" ]]; then
+  PYTEST_BIN="$(command -v pytest || true)"
+fi
+
+if [[ -z "$RUFF_BIN" || -z "$PYTEST_BIN" ]]; then
+  echo "ERROR: ruff/pytest not found. Activate your venv or run: pip install -e '.[dev]'" >&2
+  exit 1
+fi
+
+echo "[pre-push] Checking commit signatures..."
+UNSIGNED_COMMITS="$(git log --format='%H %G?' HEAD | awk '$2 == "N" {print $1}')"
+if [[ -n "$UNSIGNED_COMMITS" ]]; then
+  echo "ERROR: Unsigned commit(s) detected. Sign all commits before pushing:" >&2
+  echo "$UNSIGNED_COMMITS" >&2
+  exit 1
+fi
+
+echo "[pre-push] Running ruff lint & format checks..."
+"$RUFF_BIN" check .
+"$RUFF_BIN" format --check .
+
+echo "[pre-push] Running backend test suite..."
+"$PYTEST_BIN" -v
+
+echo "[pre-push] All backend checks passed!"

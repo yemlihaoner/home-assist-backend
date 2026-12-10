@@ -1,0 +1,59 @@
+services:
+  home-assist-hub:
+    container_name: home-assist-hub
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      HOME_ASSIST_ENVIRONMENT: "${HOME_ASSIST_ENVIRONMENT:-development}"
+      HOME_ASSIST_APP_NAME: "Home Assist Hub"
+      HOME_ASSIST_DATABASE_URL: "sqlite+aiosqlite:////app/data/home_assist.db"
+      HOME_ASSIST_JWT_SECRET: "${HOME_ASSIST_JWT_SECRET:-dev-only-secret-change-in-production-32bytes}"
+      HOME_ASSIST_SEED_MOCK_DEVICES: "${HOME_ASSIST_SEED_MOCK_DEVICES:-true}"
+      HOME_ASSIST_ALEXA_CLIENT_ID: "${HOME_ASSIST_ALEXA_CLIENT_ID:-home-assist-alexa}"
+      HOME_ASSIST_ALEXA_CLIENT_SECRET: "${HOME_ASSIST_ALEXA_CLIENT_SECRET:-dev-alexa-client-secret}"
+      HOME_ASSIST_WEBAUTHN_RP_ID: "${HOME_ASSIST_WEBAUTHN_RP_ID:-localhost}"
+      HOME_ASSIST_WEBAUTHN_RP_NAME: "${HOME_ASSIST_WEBAUTHN_RP_NAME:-Home Assist Hub}"
+      HOME_ASSIST_WEBAUTHN_EXPECTED_ORIGINS: '${HOME_ASSIST_WEBAUTHN_EXPECTED_ORIGINS:-["http://localhost:8000","http://127.0.0.1:8000","https://localhost"]}'
+      HOME_ASSIST_ANDROID_PACKAGE_NAME: "${HOME_ASSIST_ANDROID_PACKAGE_NAME:-dev.yemliha.homeassist}"
+      HOME_ASSIST_ANDROID_SHA256_CERT_FINGERPRINTS: '${HOME_ASSIST_ANDROID_SHA256_CERT_FINGERPRINTS:-[]}'
+      HOME_ASSIST_APPLE_APP_IDS: '${HOME_ASSIST_APPLE_APP_IDS:-[]}'
+      HOME_ASSIST_HUE_BLE_ENABLED: "${HOME_ASSIST_HUE_BLE_ENABLED:-false}"
+      HOME_ASSIST_HUE_BLE_SCAN_TIMEOUT_SECONDS: "${HOME_ASSIST_HUE_BLE_SCAN_TIMEOUT_SECONDS:-5.0}"
+      HOME_ASSIST_HUE_BLE_CONNECT_TIMEOUT_SECONDS: "${HOME_ASSIST_HUE_BLE_CONNECT_TIMEOUT_SECONDS:-10.0}"
+      HOME_ASSIST_HUE_BLE_KNOWN_ADDRESSES: '${HOME_ASSIST_HUE_BLE_KNOWN_ADDRESSES:-[]}'
+      HOME_ASSIST_SAMSUNG_TV_ENABLED: "${HOME_ASSIST_SAMSUNG_TV_ENABLED:-true}"
+      HOME_ASSIST_SAMSUNG_TV_HOSTS: '${HOME_ASSIST_SAMSUNG_TV_HOSTS:-[]}'
+      HOME_ASSIST_SAMSUNG_TV_SSDP_TIMEOUT_SECONDS: "${HOME_ASSIST_SAMSUNG_TV_SSDP_TIMEOUT_SECONDS:-2.0}"
+    volumes:
+      - hub_data:/app/data
+    restart: unless-stopped
+
+  # Optional: expose hub securely over HTTPS for SmartThings webhooks & Amazon Alexa
+  # Run with: docker compose --profile tunnel up -d
+  cloudflared:
+    image: cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    container_name: home-assist-tunnel
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - home-assist-hub
+    restart: unless-stopped
+
+  # Optional: Home Assistant bridge profile for future Zigbee/Matter expansion
+  # Run with: docker compose --profile ha up -d
+  homeassistant:
+    image: ghcr.io/home-assistant/home-assistant@sha256:03c0f60f78b6957be16883a996aca11ba3b8bb9cdde4110e6f926a85cdcb2c6d
+    container_name: home-assist-ha
+    profiles: ["ha"]
+    ports:
+      - "8123:8123"
+    volumes:
+      - ha_config:/config
+    restart: unless-stopped
+
+volumes:
+  hub_data:
+  ha_config:

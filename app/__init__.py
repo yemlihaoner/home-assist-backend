@@ -1,0 +1,1 @@
+"""Home Assist FastAPI Hub."""
