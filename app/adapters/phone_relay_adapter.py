@@ -17,6 +17,7 @@ SendJsonCallback = Callable[[dict[str, Any]], Awaitable[None]]
 @dataclass
 class _RelayConnection:
     conn_id: str
+    owner_id: str
     send_json: SendJsonCallback
     device_keys: set[tuple[str, str]] = field(default_factory=set)
 
@@ -35,23 +36,24 @@ class PhoneRelayHub:
         self._connections: dict[str, _RelayConnection] = {}
         self._pending: dict[str, _PendingCommand] = {}
 
-    @property
-    def connection_count(self) -> int:
-        return len(self._connections)
+    def connection_count_for(self, owner_id: str) -> int:
+        return sum(1 for c in self._connections.values() if c.owner_id == owner_id)
 
-    @property
-    def is_connected(self) -> bool:
-        return bool(self._connections)
-
-    @property
-    def registered_device_count(self) -> int:
+    def registered_device_count_for(self, owner_id: str) -> int:
         keys: set[tuple[str, str]] = set()
         for conn in self._connections.values():
-            keys.update(conn.device_keys)
+            if conn.owner_id == owner_id:
+                keys.update(conn.device_keys)
         return len(keys)
 
-    def register_connection(self, conn_id: str, send_json: SendJsonCallback) -> None:
-        self._connections[conn_id] = _RelayConnection(conn_id=conn_id, send_json=send_json)
+    def register_connection(
+        self, conn_id: str, send_json: SendJsonCallback, *, owner_id: str
+    ) -> None:
+        if not owner_id:
+            raise ValueError("owner_id is required for phone relay connections.")
+        self._connections[conn_id] = _RelayConnection(
+            conn_id=conn_id, owner_id=owner_id, send_json=send_json
+        )
 
     def unregister_connection(self, conn_id: str) -> None:
         self._connections.pop(conn_id, None)
@@ -68,13 +70,16 @@ class PhoneRelayHub:
         if conn is not None:
             conn.device_keys = set(device_keys)
 
-    def _select_connection(self, provider: str, external_id: str) -> _RelayConnection | None:
+    def _select_connection(
+        self, provider: str, external_id: str, owner_id: str
+    ) -> _RelayConnection | None:
         target = (provider, external_id)
-        for conn in reversed(list(self._connections.values())):
+        owned = [c for c in self._connections.values() if c.owner_id == owner_id]
+        for conn in reversed(owned):
             if target in conn.device_keys:
                 return conn
-        if self._connections:
-            return list(self._connections.values())[-1]
+        if owned:
+            return owned[-1]
         return None
 
     async def dispatch_command(
@@ -86,8 +91,11 @@ class PhoneRelayHub:
         capability: str,
         action: str,
         params: dict[str, Any],
+        owner_id: str,
     ) -> dict[str, Any]:
-        conn = self._select_connection(provider, external_id)
+        if not owner_id:
+            raise ValueError("owner_id is required to dispatch a phone relay command.")
+        conn = self._select_connection(provider, external_id, owner_id)
         if conn is None:
             raise RuntimeError(
                 "No phone relay is currently connected. Open the Home Assist mobile app "
@@ -127,12 +135,19 @@ class PhoneRelayHub:
         self,
         request_id: str,
         *,
+        conn_id: str,
         ok: bool,
         state: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> bool:
-        pending = self._pending.pop(request_id, None)
-        if pending is None or pending.future.done():
+        pending = self._pending.get(request_id)
+        if pending is None:
+            return False
+        # Only the connection the command was sent to may resolve it.
+        if pending.conn_id != conn_id:
+            return False
+        self._pending.pop(request_id, None)
+        if pending.future.done():
             return False
         if ok:
             pending.future.set_result(dict(state or {}))
@@ -143,6 +158,8 @@ class PhoneRelayHub:
 
 class PhoneRelayAdapter(DeviceAdapter):
     """DeviceAdapter that dispatches commands to a connected mobile app over WebSocket."""
+
+    owner_scoped = True
 
     def __init__(self, provider_name: str, relay_hub: PhoneRelayHub) -> None:
         self.provider_name = provider_name
@@ -158,7 +175,10 @@ class PhoneRelayAdapter(DeviceAdapter):
         capability: str,
         action: str,
         params: dict[str, Any],
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
+        if not owner_id:
+            raise RuntimeError("Phone relay commands require an owning user.")
         return await self._relay_hub.dispatch_command(
             provider=self.provider_name,
             external_id=external_id,
@@ -166,4 +186,5 @@ class PhoneRelayAdapter(DeviceAdapter):
             capability=capability,
             action=action,
             params=params,
+            owner_id=owner_id,
         )

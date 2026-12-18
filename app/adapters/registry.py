@@ -39,8 +39,20 @@ class AdapterRegistry:
         capability: str,
         action: str,
         params: dict[str, Any],
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
         adapter = self.get(provider_name)
+        if getattr(adapter, "owner_scoped", False):
+            if not owner_id:
+                raise RuntimeError(f"Provider '{provider_name}' requires an owner for commands.")
+            return await adapter.execute_command(  # type: ignore[call-arg]
+                external_id=external_id,
+                current_state=current_state,
+                capability=capability,
+                action=action,
+                params=params,
+                owner_id=owner_id,
+            )
         return await adapter.execute_command(
             external_id=external_id,
             current_state=current_state,

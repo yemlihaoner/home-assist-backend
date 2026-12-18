@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator
 from pathlib import Path
 
 from sqlalchemy.ext.asyncio import (
@@ -29,6 +28,15 @@ def create_engine_and_sessionmaker(
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     _ensure_sqlite_dir(database_url)
     engine = create_async_engine(database_url, echo=False, future=True)
+    if database_url.startswith("sqlite"):
+        from sqlalchemy import event
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _enable_sqlite_fk(dbapi_connection, _record):  # type: ignore[no-untyped-def]
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
     session_factory = async_sessionmaker(
         bind=engine,
         class_=AsyncSession,
@@ -44,10 +52,3 @@ async def init_db(engine: AsyncEngine) -> None:
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-
-
-async def get_session_generator(
-    session_factory: async_sessionmaker[AsyncSession],
-) -> AsyncGenerator[AsyncSession, None]:
-    async with session_factory() as session:
-        yield session

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 # --- Auth ---
 
@@ -143,6 +143,21 @@ class DeviceResponse(BaseModel):
     updated_at: datetime
 
 
+class DeviceUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    room_id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _strip_non_empty_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("Device name cannot be blank.")
+        return stripped
+
+
 class DeviceCommandRequest(BaseModel):
     capability: CapabilityName
     action: str = Field(min_length=1, max_length=64)
@@ -214,9 +229,3 @@ class AlexaStatusResponse(BaseModel):
     oauth_authorize_path: str = "/api/v1/oauth/authorize"
     oauth_token_path: str = "/api/v1/oauth/token"
     directives_path: str = "/api/v1/alexa/directives"
-
-
-class HubEvent(BaseModel):
-    event: str
-    timestamp: datetime
-    payload: dict[str, Any]

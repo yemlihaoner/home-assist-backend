@@ -9,8 +9,16 @@ from fastapi import APIRouter, Depends, Form, Header, HTTPException, Query, Resp
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_app_settings, get_current_user, get_db_session
+from app.adapters.registry import AdapterRegistry
+from app.api.deps import (
+    get_adapter_registry,
+    get_app_settings,
+    get_current_user,
+    get_db_session,
+    get_event_bus,
+)
 from app.config import Settings
+from app.events import EventBus
 from app.models import User
 from app.schemas import (
     AuthTokenResponse,
@@ -28,6 +36,7 @@ from app.schemas import (
     UserResponse,
 )
 from app.services import auth_service, passkey_service
+from app.services.device_service import seed_mock_devices_for_user
 
 router = APIRouter(tags=["auth"])
 
@@ -41,14 +50,19 @@ async def register(
     body: RegisterRequest,
     session: AsyncSession = Depends(get_db_session),
     settings: Settings = Depends(get_app_settings),
+    registry: AdapterRegistry = Depends(get_adapter_registry),
+    event_bus: EventBus = Depends(get_event_bus),
 ) -> AuthTokenResponse:
-    return await auth_service.register_user(
+    tokens = await auth_service.register_user(
         session,
         email=body.email,
         password=body.password,
         display_name=body.display_name,
         settings=settings,
     )
+    if settings.seed_mock_devices:
+        await seed_mock_devices_for_user(session, registry, event_bus, owner_id=tokens.user.id)
+    return tokens
 
 
 @router.post("/api/v1/auth/login", response_model=AuthTokenResponse)

@@ -20,7 +20,7 @@ from app.events import EventBus
 from app.models import IntegrationCredential
 from app.schemas import HealthResponse
 from app.security import decrypt_json, encrypt_json
-from app.services.device_service import sync_discovered_devices
+from app.tenancy import current_owner_id
 
 logger = logging.getLogger(__name__)
 
@@ -49,9 +49,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if app_settings.samsung_tv_enabled:
 
         async def _load_samsung_records() -> list[SamsungTvConfigRecord]:
+            owner_id = current_owner_id.get()
+            if not owner_id:
+                return []
             async with session_factory() as session:
                 stmt = select(IntegrationCredential).where(
-                    IntegrationCredential.provider.like("samsung_tv:%")
+                    IntegrationCredential.owner_id == owner_id,
+                    IntegrationCredential.provider.like("samsung_tv:%"),
                 )
                 rows = list((await session.scalars(stmt)).all())
                 records: list[SamsungTvConfigRecord] = []
@@ -73,6 +77,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return records
 
         async def _save_samsung_record(record: SamsungTvConfigRecord) -> None:
+            owner_id = current_owner_id.get()
+            if not owner_id:
+                raise RuntimeError("Cannot persist Samsung TV credentials without an owning user.")
             key = f"samsung_tv:{record.host}"
             encrypted = encrypt_json(
                 {
@@ -87,12 +94,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             async with session_factory() as session:
                 existing = await session.scalar(
-                    select(IntegrationCredential).where(IntegrationCredential.provider == key)
+                    select(IntegrationCredential).where(
+                        IntegrationCredential.owner_id == owner_id,
+                        IntegrationCredential.provider == key,
+                    )
                 )
                 if existing:
                     existing.encrypted_payload = encrypted
                 else:
-                    session.add(IntegrationCredential(provider=key, encrypted_payload=encrypted))
+                    session.add(
+                        IntegrationCredential(
+                            owner_id=owner_id,
+                            provider=key,
+                            encrypted_payload=encrypted,
+                        )
+                    )
                 await session.commit()
 
         registry.register(
@@ -117,14 +133,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise RuntimeError(f"Unsafe production configuration: {joined}")
 
         await init_db(engine)
-        if app_settings.seed_mock_devices or app_settings.hue_ble_enabled:
-            async with session_factory() as session:
-                await sync_discovered_devices(
-                    session,
-                    registry,
-                    event_bus,
-                    publish_events=False,
-                )
         try:
             yield
         finally:

@@ -16,6 +16,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from app.adapters.base import DeviceAdapter, DiscoveredDevice
+from app.tenancy import current_owner_id
 
 logger = logging.getLogger(__name__)
 
@@ -405,8 +406,13 @@ class SamsungTvAdapter(DeviceAdapter):
         self._app_name = app_name
         self._load_records = load_records
         self._save_record = save_record
-        self._records: dict[str, SamsungTvConfigRecord] = {}
+        # Partition cached TV configs (including pairing tokens) per owner so tenants never
+        # share in-memory credentials or discovered host records.
+        self._records_by_owner: dict[str | None, dict[str, SamsungTvConfigRecord]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    def _owner_records(self) -> dict[str, SamsungTvConfigRecord]:
+        return self._records_by_owner.setdefault(current_owner_id.get(), {})
 
     def _get_lock(self, host: str) -> asyncio.Lock:
         lock = self._locks.get(host)
@@ -415,18 +421,20 @@ class SamsungTvAdapter(DeviceAdapter):
             self._locks[host] = lock
         return lock
 
-    async def _ensure_records_loaded(self) -> None:
+    async def _ensure_records_loaded(self) -> dict[str, SamsungTvConfigRecord]:
+        records = self._owner_records()
         if self._load_records is None:
-            return
+            return records
         try:
             persisted = await self._load_records()
             for rec in persisted:
-                self._records[rec.host] = rec
+                records[rec.host] = rec
         except Exception as exc:
             logger.warning("Failed to load persisted Samsung TV configs: %s", exc)
+        return records
 
     async def _persist_record(self, rec: SamsungTvConfigRecord) -> None:
-        self._records[rec.host] = rec
+        self._owner_records()[rec.host] = rec
         if self._save_record is not None:
             await self._save_record(rec)
 
@@ -440,13 +448,13 @@ class SamsungTvAdapter(DeviceAdapter):
         attempt_pair: bool = True,
     ) -> DiscoveredDevice:
         """Probe, optionally pair, and persist a Samsung TV by LAN IP/hostname."""
-        await self._ensure_records_loaded()
+        records = await self._ensure_records_loaded()
         clean_host = host.strip()
         if not clean_host:
             raise ValueError("Samsung TV host/IP cannot be empty.")
 
         normalized_mac = normalize_mac(mac) if (mac and mac.strip()) else None
-        existing = self._records.get(clean_host)
+        existing = records.get(clean_host)
         info = await self._transport.probe_info(clean_host, timeout=self._command_timeout)
 
         resolved_name = (
@@ -539,11 +547,11 @@ class SamsungTvAdapter(DeviceAdapter):
         )
 
     async def discover(self) -> list[DiscoveredDevice]:
-        await self._ensure_records_loaded()
+        records = await self._ensure_records_loaded()
 
         candidate_hosts: list[str] = []
         seen: set[str] = set()
-        for host in [*self._records.keys(), *self._configured_hosts]:
+        for host in [*records.keys(), *self._configured_hosts]:
             if host and host not in seen:
                 seen.add(host)
                 candidate_hosts.append(host)
@@ -559,7 +567,7 @@ class SamsungTvAdapter(DeviceAdapter):
 
         discovered: list[DiscoveredDevice] = []
         for host in candidate_hosts:
-            existing = self._records.get(host)
+            existing = records.get(host)
             info = await self._transport.probe_info(host, timeout=min(self._command_timeout, 2.5))
             if info is None and existing is None:
                 continue
@@ -637,9 +645,9 @@ class SamsungTvAdapter(DeviceAdapter):
         action: str,
         params: dict[str, Any],
     ) -> dict[str, Any]:
-        await self._ensure_records_loaded()
+        records = await self._ensure_records_loaded()
         host = external_id.strip()
-        record = self._records.get(host) or SamsungTvConfigRecord(host=host)
+        record = records.get(host) or SamsungTvConfigRecord(host=host)
         new_state = dict(current_state)
         payloads: list[dict[str, Any]] = []
         send_wol_first = False

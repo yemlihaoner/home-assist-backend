@@ -22,6 +22,9 @@ class DeviceAdapter(ABC):
     """Abstract base interface implemented by every device provider (Mock, Hue BLE, SmartThings, etc.)."""
 
     provider_name: str
+    # When True the registry passes ``owner_id=`` to execute_command so the adapter can route
+    # the command only to resources belonging to that user (e.g. the user's own phone relay).
+    owner_scoped: bool = False
 
     @abstractmethod
     async def discover(self) -> list[DiscoveredDevice]:

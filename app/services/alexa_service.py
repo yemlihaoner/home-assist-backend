@@ -5,6 +5,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -380,8 +381,11 @@ async def handle_alexa_directive(
     event_bus: EventBus,
     directive_envelope: dict[str, Any],
     *,
+    owner_id: str,
     settings: Settings | None = None,
 ) -> dict[str, Any]:
+    if not owner_id:
+        raise ValueError("owner_id is required to handle an Alexa directive.")
     directive = directive_envelope.get("directive")
     if not isinstance(directive, dict):
         return _error_response(None, None, "INVALID_DIRECTIVE", "Missing directive envelope.")
@@ -412,13 +416,20 @@ async def handle_alexa_directive(
                 settings,
             )
             existing = await session.scalar(
-                select(IntegrationCredential).where(IntegrationCredential.provider == "alexa:grant")
+                select(IntegrationCredential).where(
+                    IntegrationCredential.owner_id == owner_id,
+                    IntegrationCredential.provider == "alexa:grant",
+                )
             )
             if existing:
                 existing.encrypted_payload = encrypted
             else:
                 session.add(
-                    IntegrationCredential(provider="alexa:grant", encrypted_payload=encrypted)
+                    IntegrationCredential(
+                        owner_id=owner_id,
+                        provider="alexa:grant",
+                        encrypted_payload=encrypted,
+                    )
                 )
             await session.commit()
         return {
@@ -435,9 +446,21 @@ async def handle_alexa_directive(
 
     # 2. Alexa.Discovery.Discover (real devices + deduplicated mocks + scenes)
     if namespace == "Alexa.Discovery" and name == "Discover":
-        all_devices = list((await session.scalars(select(Device).order_by(Device.name))).all())
+        all_devices = list(
+            (
+                await session.scalars(
+                    select(Device).where(Device.owner_id == owner_id).order_by(Device.name)
+                )
+            ).all()
+        )
         devices = filter_discoverable_devices(all_devices)
-        scenes = list((await session.scalars(select(Scene).order_by(Scene.name))).all())
+        scenes = list(
+            (
+                await session.scalars(
+                    select(Scene).where(Scene.owner_id == owner_id).order_by(Scene.name)
+                )
+            ).all()
+        )
 
         endpoints: list[dict[str, Any]] = [
             {
@@ -491,7 +514,21 @@ async def handle_alexa_directive(
     if namespace == "Alexa.SceneController" and name == "Activate":
         scene_id = str(endpoint_id).removeprefix(SCENE_ENDPOINT_PREFIX)
         try:
-            await execute_scene(session, registry, event_bus, scene_id=scene_id)
+            await execute_scene(session, registry, event_bus, owner_id=owner_id, scene_id=scene_id)
+        except HTTPException as exc:
+            if exc.status_code == status.HTTP_404_NOT_FOUND:
+                return _error_response(
+                    correlation_token,
+                    endpoint_id,
+                    "NO_SUCH_ENDPOINT",
+                    "Scene not found.",
+                )
+            return _error_response(
+                correlation_token,
+                endpoint_id,
+                "ENDPOINT_UNREACHABLE",
+                str(exc.detail),
+            )
         except Exception as exc:
             return _error_response(
                 correlation_token,
@@ -520,7 +557,9 @@ async def handle_alexa_directive(
 
     # 4. Alexa.ReportState
     if namespace == "Alexa" and name == "ReportState":
-        device = await session.get(Device, endpoint_id)
+        device = await session.scalar(
+            select(Device).where(Device.id == endpoint_id, Device.owner_id == owner_id)
+        )
         if not device:
             return _error_response(
                 correlation_token, endpoint_id, "NO_SUCH_ENDPOINT", "Device not found."
@@ -562,7 +601,9 @@ async def handle_alexa_directive(
                 )
             )
         elif name in ("IncreaseColorTemperature", "DecreaseColorTemperature"):
-            existing_dev = await session.get(Device, endpoint_id)
+            existing_dev = await session.scalar(
+                select(Device).where(Device.id == endpoint_id, Device.owner_id == owner_id)
+            )
             if not existing_dev:
                 return _error_response(
                     correlation_token, endpoint_id, "NO_SUCH_ENDPOINT", "Device not found."
@@ -580,7 +621,9 @@ async def handle_alexa_directive(
             x, y = hsb_to_cie_xy(hue, saturation, brightness)
             commands.append(("color_xy", "set", {"x": x, "y": y}))
             if brightness > 0.0:
-                existing_dev = await session.get(Device, endpoint_id)
+                existing_dev = await session.scalar(
+                    select(Device).where(Device.id == endpoint_id, Device.owner_id == owner_id)
+                )
                 if existing_dev and "brightness" in existing_dev.capabilities:
                     level = max(1, min(100, round(brightness * 100)))
                     commands.append(("brightness", "set", {"level": level}))
@@ -619,12 +662,27 @@ async def handle_alexa_directive(
                 session,
                 registry,
                 event_bus,
+                owner_id=owner_id,
                 device_id=endpoint_id,
                 capability=capability,
                 action=action,
                 params=params,
                 source="alexa",
             )
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_404_NOT_FOUND:
+            return _error_response(
+                correlation_token,
+                endpoint_id,
+                "NO_SUCH_ENDPOINT",
+                "Device not found.",
+            )
+        return _error_response(
+            correlation_token,
+            endpoint_id,
+            "ENDPOINT_UNREACHABLE",
+            str(exc.detail),
+        )
     except Exception as exc:
         return _error_response(
             correlation_token,

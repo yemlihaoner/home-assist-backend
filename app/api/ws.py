@@ -22,19 +22,23 @@ router = APIRouter(tags=["realtime"])
 async def _handle_relay_register(
     *,
     conn_id: str,
+    owner_id: str,
     raw_devices: Any,
     session_factory: Any,
     event_bus: Any,
     relay_hub: PhoneRelayHub,
     send_locked: Any,
-) -> None:
+) -> bool:
     if not isinstance(raw_devices, list):
-        return
+        return True
 
     registered_keys: list[tuple[str, str]] = []
     synced_mappings: list[dict[str, str]] = []
 
     async with session_factory() as session:
+        user = await session.get(User, owner_id)
+        if not user or not user.is_active:
+            return False
         for item in raw_devices:
             if not isinstance(item, dict):
                 continue
@@ -67,6 +71,7 @@ async def _handle_relay_register(
                 session,
                 event_bus,
                 discovered,
+                owner_id=owner_id,
                 publish_events=False,
             )
             if state_dict:
@@ -95,28 +100,34 @@ async def _handle_relay_register(
             },
         }
     )
+    return True
 
 
 async def _handle_relay_state_update(
     *,
+    owner_id: str,
     message: dict[str, Any],
     session_factory: Any,
     event_bus: Any,
-) -> None:
+) -> bool:
     provider = str(message.get("provider") or "").strip()
     external_id = str(message.get("external_id") or "").strip()
     state_dict = message.get("state")
     if provider not in RELAY_PROVIDERS or not external_id or not isinstance(state_dict, dict):
-        return
+        return True
 
     async with session_factory() as session:
+        user = await session.get(User, owner_id)
+        if not user or not user.is_active:
+            return False
         stmt = select(Device).where(
+            Device.owner_id == owner_id,
             Device.provider == provider,
             Device.external_id == external_id,
         )
         device = await session.scalar(stmt)
         if not device:
-            return
+            return True
         device.state = dict(state_dict)
         if "online" in message:
             device.online = bool(message["online"])
@@ -128,7 +139,9 @@ async def _handle_relay_state_update(
     await event_bus.publish(
         "device.state_changed",
         {"source": "phone_relay", "device": serialized},
+        owner_id=owner_id,
     )
+    return True
 
 
 @router.websocket("/ws/v1/events")
@@ -173,8 +186,8 @@ async def events_websocket(
         async with send_lock:
             await websocket.send_json(data)
 
-    queue = event_bus.subscribe()
-    relay_hub.register_connection(conn_id, send_locked)
+    queue = event_bus.subscribe(user_id)
+    relay_hub.register_connection(conn_id, send_locked, owner_id=user_id)
 
     async def writer_loop() -> None:
         while True:
@@ -188,20 +201,28 @@ async def events_websocket(
                 continue
             msg_type = str(incoming.get("type") or "").strip()
             if msg_type == "relay.register_devices":
-                await _handle_relay_register(
+                still_active = await _handle_relay_register(
                     conn_id=conn_id,
+                    owner_id=user_id,
                     raw_devices=incoming.get("devices"),
                     session_factory=session_factory,
                     event_bus=event_bus,
                     relay_hub=relay_hub,
                     send_locked=send_locked,
                 )
+                if not still_active:
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    return
             elif msg_type == "relay.state_update":
-                await _handle_relay_state_update(
+                still_active = await _handle_relay_state_update(
+                    owner_id=user_id,
                     message=incoming,
                     session_factory=session_factory,
                     event_bus=event_bus,
                 )
+                if not still_active:
+                    await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                    return
             elif msg_type == "relay.command_result":
                 request_id = str(incoming.get("request_id") or "").strip()
                 if request_id:
@@ -212,6 +233,7 @@ async def events_websocket(
                         if isinstance(incoming.get("state"), dict)
                         else None,
                         error=str(incoming["error"]) if incoming.get("error") else None,
+                        conn_id=conn_id,
                     )
             elif msg_type == "ping":
                 await send_locked(

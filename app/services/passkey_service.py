@@ -218,17 +218,18 @@ async def create_authentication_options(
     if email:
         normalized_email = email.strip().lower()
         user = await session.scalar(select(User).where(User.email == normalized_email))
-        if user and user.is_active:
-            creds = list(
-                (
-                    await session.scalars(
-                        select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)
-                    )
-                ).all()
-            )
-            if creds:
-                allow_credentials = [_to_descriptor(cred) for cred in creds]
-                bound_user_id = user.id
+        if user:
+            bound_user_id = user.id
+            if user.is_active:
+                creds = list(
+                    (
+                        await session.scalars(
+                            select(PasskeyCredential).where(PasskeyCredential.user_id == user.id)
+                        )
+                    ).all()
+                )
+                if creds:
+                    allow_credentials = [_to_descriptor(cred) for cred in creds]
 
     options = generate_authentication_options(
         rp_id=settings.webauthn_rp_id,
