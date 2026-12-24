@@ -34,7 +34,7 @@ services:
   # Optional: expose hub securely over HTTPS for SmartThings webhooks & Amazon Alexa
   # Run with: docker compose --profile tunnel up -d
   cloudflared:
-    image: cloudflare/cloudflared@sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+    image: cloudflare/cloudflared@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     container_name: home-assist-tunnel
     profiles: ["tunnel"]
     command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
